@@ -1,0 +1,24 @@
+Vendor/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2DSpark.swift
+  h_e1e848374f596c 326-332,336,345,357,361,1563-1569,1574,2361,2570,2576,2621,2623,2626,2639-2640,2649-2650,2657-2658,2662
+Vendor/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2DSparkDrafter.swift
+  h_e1e848374f596c 153-155,197-199,216-220,225,246,249-254,877,1003,1021,1024-1026,1212,1215-1217
+Vendor/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2KernelsExperts.swift
+  h_e1e848374f596c 58,60-62,65,70-78
+Vendor/mlx-swift-lm/Libraries/MLXLLM/Models/Inkling2/Inkling2RowSkip.swift
+  h_e1e848374f596c 8-26,30-31,35-37
+Vendor/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/MTP/EngineLoopV2+MTPExecution.swift
+  h_e1e848374f596c 39,50,1099,1145-1146
+mtp-head.manifest.json
+  h_e1e848374f596c 12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9dd7df9b8f8ce4c51c3e926983e69dbe05745bf8",
+  "prompts": {},
+  "humans": {
+    "h_e1e848374f596c": {
+      "author": "Artem Blanar <artem.blanar@front.com>"
+    }
+  }
+}
