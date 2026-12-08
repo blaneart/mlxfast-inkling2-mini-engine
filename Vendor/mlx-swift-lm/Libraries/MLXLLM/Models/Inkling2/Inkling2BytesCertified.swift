@@ -1330,8 +1330,8 @@ public final class Inkling2CertifiedHead: @unchecked Sendable {
             let noise = SamplerV2.exponentialNoise(fromUniform: u)
             let greedyRows = (0 ..< r).map { $0 % 2 == 1 }
             let g = greedy(hidden)
-            if r == 3, Inkling2RowSkip.enabled {
-                let gLR = greedy(hidden, liveRows: Inkling2RowSkip.three)
+            if (r == 3 || r == 4), Inkling2RowSkip.enabled {
+                let gLR = greedy(hidden, liveRows: Inkling2RowSkip.unlimited)
                 eval(gLR.tokens, gLR.nonFinite)
             }
             let race = select(

@@ -55,21 +55,27 @@ extension Inkling2Kernels {
         else { names.append("liveRows") }
         var body = source.replacingOccurrences(
             of: "const int assignments = idx_shape[0] * TOPK;",
-            with: "const int assignments = (idx_shape[0] == 3 && liveRows[0] < 3) ? 2 * TOPK : idx_shape[0] * TOPK;")
+            with: "const int assignments = min(max(liveRows[0], 1), idx_shape[0]) * TOPK;")
         body = body.replacingOccurrences(
-            of: "i < PAIRS;", with: "i < ((ROWS == 3 && liveRows[0] < 3) ? 2 * TOPK : PAIRS);")
-        // The register plan: a skipped row's lanes hold no pair, so no work item counts them.
+            of: "i < PAIRS;",
+            with: "i < min(max(liveRows[0], 1), ROWS) * TOPK;")
+        // The register plan: skipped rows' lanes hold no pair, so no work item counts them.
         body = body.replacingOccurrences(
             of: "const int myE = (lane < PAIRS) ?",
-            with: "const int myE = (lane < ((ROWS == 3 && liveRows[0] < 3) ? 2 * TOPK : PAIRS)) ?")
+            with: "const int myE = (lane < min(max(liveRows[0], 1), ROWS) * TOPK) ?")
         if name.contains("_down") {
             // Exactly one y work item initializes the omitted pair outputs; no other
             // work item writes them, and no skipped activation is ever read.
             let zero = """
-                if (ROWS == 3 && liveRows[0] < 3 && threadgroup_position_in_grid.y == 0) {
-                    for (uint z = thread_position_in_grid.x; z < uint(TOPK * N);
-                         z += threads_per_grid.x) {
-                        out[uint(2 * TOPK * N) + z] = T(0);
+                {
+                    const int ink2_live = min(max(liveRows[0], 1), ROWS);
+                    if (ink2_live < ROWS && threadgroup_position_in_grid.y == 0) {
+                        const uint startZ = uint(ink2_live * TOPK * N);
+                        const uint totalZ = uint(ROWS * TOPK * N);
+                        for (uint z = startZ + thread_position_in_grid.x; z < totalZ;
+                             z += threads_per_grid.x) {
+                            out[z] = T(0);
+                        }
                     }
                 }
 

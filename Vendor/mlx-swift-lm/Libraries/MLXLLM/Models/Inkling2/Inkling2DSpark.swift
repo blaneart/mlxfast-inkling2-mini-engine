@@ -322,12 +322,17 @@ public struct Inkling2DSparkCertifiedUnembed {
             }
             if (tid == 0) {
                 const float p = isfinite(top) && bests[0] >= 1.0f ? min(1.0f, 1.0f / bests[0]) : 1.0f;
-                probability[r] = p;
-                rowCount[r] = previousProbability[r] * p < rowSkipParams[1] ? 2 : 3;
+                const float cumP = previousProbability[r] * p;
+                probability[r] = cumP;
+                const int prevRows = previousRowCount[r];
+                const int minRows = int(rowSkipParams[1]);
+                const float thresh = rowSkipParams[2 + STEP];
+                const bool keepNext = (prevRows == STEP + 1) && ((STEP + 2) <= minRows || cumP >= thresh);
+                rowCount[r] = keepNext ? (STEP + 2) : prevRows;
             }
             """
         var inputs: [String] = ["exact", "bias", "table", "reachHigh"]
-        inputs.append(contentsOf: ["tau", "list", "count", "previousProbability", "rowSkipParams"])
+        inputs.append(contentsOf: ["tau", "list", "count", "previousProbability", "previousRowCount", "rowSkipParams"])
         let outputs: [String] = ["token", "probability", "rowCount"]
         return MLXFast.metalKernel(
             name: "inkling2_dspark_certified_row_limit", inputNames: inputs,
@@ -336,7 +341,7 @@ public struct Inkling2DSparkCertifiedUnembed {
 
     func selectWithRowSkip(
         rows: MLXArray, lower: MLXArray, upper: MLXArray, bias: MLXArray,
-        previousProbability: MLXArray, parameters: MLXArray
+        previousProbability: MLXArray, previousRowCount: MLXArray, step: Int, parameters: MLXArray
     ) -> Inkling2DSparkRowSelection {
         let r = bias.dim(0), n = bias.dim(1)
         let reach = Self.reachKernel(
@@ -348,11 +353,11 @@ public struct Inkling2DSparkCertifiedUnembed {
         let list = head.candidates(upper: reach[1], atLeast: tau)
         let exact = head.exactProducts(rows, indices: list.indices, count: list.count)
         var inputs: [MLXArray] = [exact, bias, softcap.table, reach[1]]
-        inputs.append(contentsOf: [tau, list.indices, list.count, previousProbability, parameters])
+        inputs.append(contentsOf: [tau, list.indices, list.count, previousProbability, previousRowCount, parameters])
         let shapes: [[Int]] = [[r], [r], [r]]
         let dtypes: [DType] = [.int32, .float32, .int32]
         let out = Self.rowSkipSelectKernel(
-            inputs, template: [("N", n), ("V", vocabularySize), ("THREADS", 256)],
+            inputs, template: [("N", n), ("V", vocabularySize), ("THREADS", 256), ("STEP", step)],
             grid: (r * 256, 1, 1), threadGroup: (256, 1, 1),
             outputShapes: shapes, outputDTypes: dtypes)
         return .init(ids: out[0], probability: out[1], rowCount: out[2])
@@ -1587,13 +1592,18 @@ public final class Inkling2DSparkModel: Module {
             mass = simd_sum(mass);
             if (lane == 0u) {
                 const float p = isfinite(top) && mass >= 1.0f ? min(1.0f, 1.0f / mass) : 1.0f;
-                probability[b] = p;
-                rowCount[b] = previousProbability[b] * p < rowSkipParams[1] ? 2 : 3;
+                const float cumP = previousProbability[b] * p;
+                probability[b] = cumP;
+                const int prevRows = previousRowCount[b];
+                const int minRows = int(rowSkipParams[1]);
+                const float thresh = rowSkipParams[2 + STEP];
+                const bool keepNext = (prevRows == STEP + 1) && ((STEP + 2) <= minRows || cumP >= thresh);
+                rowCount[b] = keepNext ? (STEP + 2) : prevRows;
             }
             """)
         var inputs: [String] = ["partVal", "partIdx", "unembedding", "hiddenRow"]
         inputs.append(contentsOf: ["foldWeight", "latent", "foldBias", "tokenMap", "prev0", "prev1"])
-        inputs.append(contentsOf: ["previousProbability", "rowSkipParams"])
+        inputs.append(contentsOf: ["previousProbability", "previousRowCount", "rowSkipParams"])
         let outputs: [String] = ["token", "probability", "rowCount"]
         return MLXFast.metalKernel(
             name: "inkling2_dspark_exact_topk_row_limit", inputNames: inputs,
@@ -2379,7 +2389,7 @@ public final class Inkling2DSparkModel: Module {
         }
         let kvOutCols = 2 * c.numKeyValueHeads * c.headDim
         let kvAll: MLXArray
-        if n <= 4 {
+        if n <= 5 {
             let tgs = (kvOutCols + 7) / 8
             kvAll = Self.runCached(21, n, c.hiddenSize, kvOutCols, 1, [
                 mixed[0], kvCtxAllWeight!, kvCtxAllScales!,
@@ -2599,14 +2609,15 @@ public final class Inkling2DSparkModel: Module {
     func draftWithRowSkip(
         base: MLXArray, latent: MLXArray, head: Inkling2DSparkFoldedHead,
         hiddenRow: MLXArray?, shortlist: Inkling2DSparkShortlist?,
-        previousProbability: MLXArray, parameters: MLXArray, appendPrev: [MLXArray] = []
+        previousProbability: MLXArray, previousRowCount: MLXArray, step: Int, parameters: MLXArray,
+        appendPrev: [MLXArray] = []
     ) -> Inkling2DSparkRowSelection {
         let c = configuration
         func fallback() -> Inkling2DSparkRowSelection {
             let ids = draftTokens(
                 base: base, latent: latent, head: head, hiddenRow: hiddenRow, shortlist: shortlist,
                 appendPrev: appendPrev)
-            return .init(ids: ids, probability: Inkling2RowSkip.one, rowCount: Inkling2RowSkip.three)
+            return .init(ids: ids, probability: Inkling2RowSkip.one, rowCount: Inkling2RowSkip.unlimited)
         }
         guard Self.fusedKernelsEnabled, c.markovRank == 256, base.dim(0) == 1,
             base.dtype == .bfloat16, latent.dtype == .bfloat16, Self.topKRefine > 0,
@@ -2654,11 +2665,12 @@ public final class Inkling2DSparkModel: Module {
         var inputs: [MLXArray] = [part[0], part[1], head.unembedding, hiddenRow]
         inputs.append(contentsOf: [head.foldWeight, latent, head.foldBias, shortlist?.rows ?? part[1], prev0, prev1])
         inputs.append(previousProbability)
+        inputs.append(previousRowCount)
         inputs.append(parameters)
-        let out = Self.runCached(115, 1, totalCands, topK, (hiddenRow.dim(1) << 3) | (nPrev << 1) | (hasMap ? 1 : 0), inputs) {
+        let out = Self.runCached(115, 1, totalCands, topK, (hiddenRow.dim(1) << 6) | (step << 3) | (nPrev << 1) | (hasMap ? 1 : 0), inputs) {
             let template: [(String, any KernelTemplateArg)] = [
                 ("M", totalCands), ("K_TOP", topK), ("K_DIM", hiddenRow.dim(1)), ("HAS_MAP", hasMap),
-                ("APPEND_PREV", nPrev),
+                ("APPEND_PREV", nPrev), ("STEP", step),
             ]
             let tokShape = nPrev > 0 ? [1, nPrev + 1] : [1]
             let shapes: [[Int]] = [tokShape, [1], [1]]
@@ -2672,8 +2684,8 @@ public final class Inkling2DSparkModel: Module {
 
     func draftWithRowSkip(
         plan: Inkling2DSparkMarkovPlan, step: Int, latent: MLXArray,
-        head: Inkling2DSparkFoldedHead, previousProbability: MLXArray, parameters: MLXArray,
-        appendPrev: [MLXArray] = []
+        head: Inkling2DSparkFoldedHead, previousProbability: MLXArray, previousRowCount: MLXArray,
+        parameters: MLXArray, appendPrev: [MLXArray] = []
     ) -> Inkling2DSparkRowSelection {
         let stepRange = step ..< (step + 1)
         if let certified = head.certified, let lower = plan.lower, let upper = plan.upper,
@@ -2684,7 +2696,8 @@ public final class Inkling2DSparkModel: Module {
                 rows: rows[0..., stepRange, 0...].squeezed(axis: 1),
                 lower: lower[0..., stepRange, 0...].squeezed(axis: 1),
                 upper: upper[0..., stepRange, 0...].squeezed(axis: 1), bias: bias,
-                previousProbability: previousProbability, parameters: parameters)
+                previousProbability: previousProbability, previousRowCount: previousRowCount,
+                step: step, parameters: parameters)
             let ids = appendPrev.isEmpty ? sel.ids : stacked(appendPrev + [sel.ids], axis: 1)
             return .init(ids: ids, probability: sel.probability, rowCount: sel.rowCount)
         }
@@ -2693,12 +2706,13 @@ public final class Inkling2DSparkModel: Module {
             return draftWithRowSkip(
                 base: base[0..., stepRange, 0...].squeezed(axis: 1), latent: latent, head: head,
                 hiddenRow: plan.rows.map { $0[0..., stepRange, 0...].squeezed(axis: 1) },
-                shortlist: shortlist, previousProbability: previousProbability, parameters: parameters,
+                shortlist: shortlist, previousProbability: previousProbability,
+                previousRowCount: previousRowCount, step: step, parameters: parameters,
                 appendPrev: appendPrev)
         }
         return .init(
             ids: draftTokens(plan: plan, step: step, latent: latent, head: head, appendPrev: appendPrev),
-            probability: Inkling2RowSkip.one, rowCount: Inkling2RowSkip.three)
+            probability: Inkling2RowSkip.one, rowCount: Inkling2RowSkip.unlimited)
     }
 
     /// Greedy draft ids `[B]` int32 (or `[B, appendPrev.count + 1]`) of Markov step `step`: zero-copy
